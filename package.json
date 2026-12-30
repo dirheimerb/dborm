@@ -1,0 +1,49 @@
+{
+  "name": "dborm",
+  "version": "1.0.0",
+   "description": "Type-safe TypeScript ORM and schema compiler for SQLite, with no third-party runtime dependencies",
+  "private": true,
+  "engines": {"node": ">=24"},
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {"types": "./dist/index.d.ts", "import": "./dist/index.js", "default": "./dist/index.js"}
+  },
+   "files": [
+    "dist",
+    "src",
+    "test",
+    "examples",
+    "README.md",
+    "tsconfig.json",
+    "tsconfig.build.json",
+    "pnpm-lock.yaml"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "pnpm run typecheck && pnpm test && pnpm run build",
+    "example": "node examples/demo.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.31.0",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.31.0",
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
