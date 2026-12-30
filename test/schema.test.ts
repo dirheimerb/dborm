@@ -121,3 +121,102 @@ test("unsupported direct changes fail before SQL",()=>{
   assert.throws(()=>d.addColumn("t","name",{type:"TEXT",nullable:false}),/default/);
   assert.throws(()=>d.createTable({name:"t",columns:{x:{type:"NUMERIC"}},strict:true}));
 });
+test("schema changes refuse a definition that would drop live constraints",()=>withDb(db=>{
+  db.schema.createTable(users);
+  const unique={kind:"unique" as const,name:"uq_name",columns:["name"]};
+  const check={kind:"check" as const,name:"ck_name",expression:trustedSql("length(name) > 1")};
+  db.schema.addConstraint(users,unique);
+  db.schema.addConstraint({...users,constraints:[unique]},check);
+  const change={type:"TEXT",nullable:false,default:"none"} as const;
+  assert.throws(()=>db.schema.alterColumn(users,"name",change),/uq_name[\s\S]*ck_name/);
+  assert.throws(()=>db.schema.addConstraint(users,{kind:"unique",columns:["active"]}),/does not match/);
+  assert.throws(()=>db.schema.removeConstraint({...users,constraints:[check]},"ck_name"),/uq_name/);
+  assert.equal(db.schema.getConstraints("users").unique.length,1);
+  db.schema.alterColumn({...users,constraints:[unique,check]},"name",change);
+  assert.equal(db.schema.getConstraints("users").unique.length,1);
+  assert.throws(()=>db.execute("INSERT INTO users(name) VALUES ('x')"),/CHECK/);
+  db.schema.alterColumn(users,"name",change,{allowSchemaDrift:true});
+  assert.equal(db.schema.getConstraints("users").unique.length,0);
+}));
+test("drift check accepts equivalent SQL and incremental column changes",()=>withDb(db=>{
+  db.exec(`create table People ( -- comment, with (punctuation)
+    [id] integer not null primary key autoincrement, name text /* , */ NOT NULL, \`active\` INTEGER DEFAULT 1)`);
+  db.schema.renameTable("People","users");
+  const email={type:"TEXT",default:"a, (b) 'c'"} as const;
+  const unique={kind:"unique" as const,columns:["name","active"]};
+  db.schema.addConstraint(users,unique);
+  db.schema.addColumn("users","mail",email);
+  db.schema.renameColumn("users","mail","email");
+  const current:TableDefinition={...users,columns:{...users.columns,email},constraints:[unique]};
+  db.schema.alterColumn(current,"active",{type:"INTEGER",default:0});
+  assert.equal(db.schema.getColumns("users").length,4);
+  assert.equal(db.schema.getConstraints("users").unique.length,1);
+}));
+test("drift check covers collation, table options, generated columns and foreign keys",()=>withDb(db=>{
+  const t:TableDefinition={name:"t",strict:true,withoutRowid:true,columns:{
+    id:{type:"INTEGER",primaryKey:true},code:{type:"TEXT",collate:"NOCASE"},
+    parent:{type:"INTEGER",references:{table:"t",column:"id",onDelete:"SET NULL"}},
+    size:{type:"INTEGER",generated:{expression:trustedSql("length(code)")}}
+  }};
+  db.schema.createTable(t);
+  const change={type:"TEXT",default:"x",collate:"NOCASE"} as const;
+  for(const stale of [
+    {...t,strict:false},{...t,withoutRowid:false},
+    {...t,columns:{...t.columns,code:{type:"TEXT"}}},
+    {...t,columns:{...t.columns,parent:{type:"INTEGER"}}},
+    {...t,columns:{...t.columns,size:{type:"INTEGER",generated:{expression:trustedSql("1")}}}}
+  ] as TableDefinition[]) assert.throws(()=>db.schema.alterColumn(stale,"code",change),/does not match/);
+  db.schema.alterColumn(t,"code",change);
+  db.schema.alterColumn({...t,columns:{...t.columns,code:change}},"code",{type:"TEXT"});
+}));
+test("async transaction callbacks are rejected before they run",async()=>{
+  const db=new SQLiteDatabase(":memory:");
+  try {
+    db.schema.createTable(users);
+    let ran=false;
+    // @ts-expect-error async callbacks cannot be transactional
+    assert.throws(()=>db.transaction(async()=>{ran=true;await null;db.execute("INSERT INTO users(name) VALUES ('leak')");}),/synchronous/);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ran,false);
+    assert.equal(db.inTransaction,false);
+    assert.equal(db.query("SELECT * FROM users").length,0);
+  } finally { db.close(); }
+});
+test("rollback keeps the original error when SQLite already rolled back",()=>withDb(db=>{
+  db.schema.createTable(users);
+  db.schema.createIndex({name:"uq",table:"users",columns:["name"],unique:true});
+  db.execute("INSERT INTO users(name) VALUES ('a')");
+  const clash=():void=>{db.execute("INSERT OR ROLLBACK INTO users(name) VALUES ('a')");};
+  assert.throws(()=>db.transaction(clash),/UNIQUE/);
+  assert.throws(()=>db.transaction(()=>db.transaction(clash)),/UNIQUE/);
+  assert.equal(db.inTransaction,false);
+  db.transaction(()=>db.execute("INSERT INTO users(name) VALUES ('b')"));
+  assert.equal(db.query("SELECT * FROM users").length,2);
+}));
+test("statements are refused after SQLite cancels the transaction",()=>withDb(db=>{
+  db.schema.createTable(users);
+  db.schema.createIndex({name:"uq",table:"users",columns:["name"],unique:true});
+  db.execute("INSERT INTO users(name) VALUES ('a')");
+  const cancel=():void=>assert.throws(()=>db.execute("INSERT OR ROLLBACK INTO users(name) VALUES ('a')"),/UNIQUE/);
+  const insert="INSERT INTO users(name) VALUES ('leak')";
+  for(const write of [()=>db.execute(insert),()=>db.query(insert+" RETURNING id"),()=>db.exec(insert),()=>db.transaction(()=>db.exec(insert)),()=>{}])
+    assert.throws(()=>db.transaction(()=>{cancel();write();}),/no longer active/);
+  assert.throws(()=>db.transaction(()=>{assert.throws(()=>db.transaction(()=>{cancel();throw new Error("inner");}),/inner/);db.exec(insert);}),/no longer active/);
+  assert.equal(db.query("SELECT * FROM users").length,1);
+  db.transaction(()=>db.execute("INSERT INTO users(name) VALUES ('b')"));
+  assert.equal(db.query("SELECT * FROM users").length,2);
+}));
+test("cached statements follow schema changes, rebind and survive eviction",()=>withDb(db=>{
+  db.schema.createTable(users);
+  db.execute("INSERT INTO users(name) VALUES (?)",["a"]);
+  const all=()=>db.query("SELECT * FROM users");
+  assert.deepEqual(Object.keys(all()[0]!),["id","name","active"]);
+  db.schema.addColumn("users","note",{type:"TEXT"});
+  assert.deepEqual(Object.keys(all()[0]!),["id","name","active","note"]);
+  db.schema.rebuildTable(users,{allowDataLoss:true});
+  assert.deepEqual(Object.keys(all()[0]!),["id","name","active"]);
+  assert.equal(db.query("SELECT ? AS p",["x"])[0]?.p,"x");
+  assert.equal(db.query("SELECT ? AS p")[0]?.p,null);
+  for(let i=0;i<250;i++) assert.equal(db.query("SELECT "+i+" AS n")[0]?.n,i);
+  assert.equal(all().length,1);
+}));

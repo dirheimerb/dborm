@@ -13,7 +13,7 @@
     "dist",
     "src",
     "test",
-    "examples",
+    "examples/demo.ts",
     "README.md",
     "tsconfig.json",
     "tsconfig.build.json",

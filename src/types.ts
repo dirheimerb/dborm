@@ -1,5 +1,7 @@
 export type SqlType = "TEXT" | "INTEGER" | "REAL" | "BLOB" | "NUMERIC" | "ANY";
 export type Binding = string | number | bigint | Uint8Array | null;
+/** How a column is represented in application code; does not affect the SQL schema. */
+export type ColumnMode = "boolean" | "bigint" | "timestamp" | "json";
 export type Action = "NO ACTION" | "RESTRICT" | "CASCADE" | "SET NULL" | "SET DEFAULT";
 export interface SqlExpression { readonly sql: string }
 export interface ForeignReference {
@@ -10,6 +12,9 @@ export interface ForeignReference {
 }
 export interface ColumnDefinition {
   type: SqlType;
+  mode?: ColumnMode;
+  /** Type-level only: the value type of a json column. */
+  jsonType?: unknown;
   nullable?: boolean;
   primaryKey?: boolean;
   autoIncrement?: boolean;
@@ -68,6 +73,11 @@ export interface RebuildOptions {
   copy?: Readonly<Record<string, string | SqlExpression>>;
   /** Required when intentionally dropping existing columns. */
   allowDataLoss?: boolean;
+  /**
+   * Let alterColumn/addConstraint/removeConstraint proceed when the supplied definition differs
+   * from the live table. Anything missing from the definition is dropped.
+   */
+  allowSchemaDrift?: boolean;
   /** Explicitly replace all SQL-defined indexes/triggers owned by the table. */
   recreate?: readonly SqlExpression[];
 }
